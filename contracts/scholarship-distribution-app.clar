@@ -1,0 +1,410 @@
+(define-constant CONTRACT_OWNER tx-sender)
+(define-constant ERR_UNAUTHORIZED (err u100))
+(define-constant ERR_NOT_FOUND (err u101))
+(define-constant ERR_INVALID_AMOUNT (err u102))
+(define-constant ERR_INSUFFICIENT_FUNDS (err u103))
+(define-constant ERR_ALREADY_EXISTS (err u104))
+(define-constant ERR_INVALID_STATUS (err u105))
+(define-constant ERR_ALREADY_ALLOCATED (err u106))
+(define-constant ERR_NOT_ELIGIBLE (err u107))
+(define-constant ERR_NO_MATCHES (err u108))
+
+(define-data-var next-scholarship-id uint u1)
+(define-data-var next-recipient-id uint u1)
+
+(define-map scholarships
+  { scholarship-id: uint }
+  {
+    name: (string-ascii 50),
+    description: (string-ascii 200),
+    total-amount: uint,
+    allocated-amount: uint,
+    creator: principal,
+    is-active: bool,
+    application-deadline: uint,
+    max-recipients: uint,
+    current-recipients: uint,
+    min-gpa: uint,
+    max-financial-need: uint,
+    field-of-study: (string-ascii 30),
+    priority-weight: uint
+  }
+)
+
+(define-map recipients
+  { recipient-id: uint }
+  {
+    wallet: principal,
+    name: (string-ascii 50),
+    gpa: uint,
+    financial-need-score: uint,
+    is-verified: bool,
+    status: (string-ascii 20),
+    field-of-study: (string-ascii 30)
+  }
+)
+
+(define-map scholarship-allocations
+  { scholarship-id: uint, recipient-id: uint }
+  {
+    amount: uint,
+    allocated-at: uint,
+    is-distributed: bool,
+    distributed-at: (optional uint)
+  }
+)
+
+(define-map scholarship-applications
+  { scholarship-id: uint, recipient-id: uint }
+  {
+    applied-at: uint,
+    status: (string-ascii 20),
+    eligibility-score: uint
+  }
+)
+
+(define-map admin-permissions
+  { admin: principal }
+  { can-verify: bool, can-allocate: bool }
+)
+
+(define-public (create-scholarship (name (string-ascii 50)) (description (string-ascii 200)) (total-amount uint) (application-deadline uint) (max-recipients uint) (min-gpa uint) (max-financial-need uint) (field-of-study (string-ascii 30)) (priority-weight uint))
+  (let ((scholarship-id (var-get next-scholarship-id)))
+    (asserts! (> total-amount u0) ERR_INVALID_AMOUNT)
+    (asserts! (> max-recipients u0) ERR_INVALID_AMOUNT)
+    (asserts! (> application-deadline stacks-block-height) ERR_INVALID_STATUS)
+    (asserts! (<= min-gpa u400) ERR_INVALID_AMOUNT)
+    (asserts! (and (>= max-financial-need u1) (<= max-financial-need u10)) ERR_INVALID_AMOUNT)
+    (asserts! (and (>= priority-weight u1) (<= priority-weight u10)) ERR_INVALID_AMOUNT)
+    
+    (try! (stx-transfer? total-amount tx-sender (as-contract tx-sender)))
+    
+    (map-set scholarships
+      { scholarship-id: scholarship-id }
+      {
+        name: name,
+        description: description,
+        total-amount: total-amount,
+        allocated-amount: u0,
+        creator: tx-sender,
+        is-active: true,
+        application-deadline: application-deadline,
+        max-recipients: max-recipients,
+        current-recipients: u0,
+        min-gpa: min-gpa,
+        max-financial-need: max-financial-need,
+        field-of-study: field-of-study,
+        priority-weight: priority-weight
+      }
+    )
+    
+    (var-set next-scholarship-id (+ scholarship-id u1))
+    (ok scholarship-id)
+  )
+)
+
+(define-public (register-recipient (name (string-ascii 50)) (gpa uint) (financial-need-score uint) (field-of-study (string-ascii 30)))
+  (let ((recipient-id (var-get next-recipient-id)))
+    (asserts! (and (>= gpa u0) (<= gpa u400)) ERR_INVALID_AMOUNT)
+    (asserts! (and (>= financial-need-score u1) (<= financial-need-score u10)) ERR_INVALID_AMOUNT)
+    
+    (map-set recipients
+      { recipient-id: recipient-id }
+      {
+        wallet: tx-sender,
+        name: name,
+        gpa: gpa,
+        financial-need-score: financial-need-score,
+        is-verified: false,
+        status: "pending",
+        field-of-study: field-of-study
+      }
+    )
+    
+    (var-set next-recipient-id (+ recipient-id u1))
+    (ok recipient-id)
+  )
+)
+
+(define-public (verify-recipient (recipient-id uint))
+  (let ((recipient (unwrap! (map-get? recipients { recipient-id: recipient-id }) ERR_NOT_FOUND)))
+    (asserts! (or (is-eq tx-sender CONTRACT_OWNER) (default-to false (get can-verify (map-get? admin-permissions { admin: tx-sender })))) ERR_UNAUTHORIZED)
+    
+    (map-set recipients
+      { recipient-id: recipient-id }
+      (merge recipient { is-verified: true, status: "verified" })
+    )
+    (ok true)
+  )
+)
+
+(define-public (apply-for-scholarship (scholarship-id uint) (recipient-id uint))
+  (let (
+    (scholarship (unwrap! (map-get? scholarships { scholarship-id: scholarship-id }) ERR_NOT_FOUND))
+    (recipient (unwrap! (map-get? recipients { recipient-id: recipient-id }) ERR_NOT_FOUND))
+  )
+    (asserts! (is-eq (get wallet recipient) tx-sender) ERR_UNAUTHORIZED)
+    (asserts! (get is-verified recipient) ERR_NOT_ELIGIBLE)
+    (asserts! (get is-active scholarship) ERR_INVALID_STATUS)
+    (asserts! (<= stacks-block-height (get application-deadline scholarship)) ERR_INVALID_STATUS)
+    (asserts! (is-none (map-get? scholarship-applications { scholarship-id: scholarship-id, recipient-id: recipient-id })) ERR_ALREADY_EXISTS)
+    
+    (let ((eligibility-score (calculate-eligibility-score (get gpa recipient) (get financial-need-score recipient))))
+      (map-set scholarship-applications
+        { scholarship-id: scholarship-id, recipient-id: recipient-id }
+        {
+          applied-at: stacks-block-height,
+          status: "pending",
+          eligibility-score: eligibility-score
+        }
+      )
+      (ok true)
+    )
+  )
+)
+
+(define-public (allocate-scholarship (scholarship-id uint) (recipient-id uint) (amount uint))
+  (let (
+    (scholarship (unwrap! (map-get? scholarships { scholarship-id: scholarship-id }) ERR_NOT_FOUND))
+    (recipient (unwrap! (map-get? recipients { recipient-id: recipient-id }) ERR_NOT_FOUND))
+    (application (unwrap! (map-get? scholarship-applications { scholarship-id: scholarship-id, recipient-id: recipient-id }) ERR_NOT_FOUND))
+  )
+    (asserts! (or (is-eq tx-sender (get creator scholarship)) (is-eq tx-sender CONTRACT_OWNER) (default-to false (get can-allocate (map-get? admin-permissions { admin: tx-sender })))) ERR_UNAUTHORIZED)
+    (asserts! (> amount u0) ERR_INVALID_AMOUNT)
+    (asserts! (<= (+ (get allocated-amount scholarship) amount) (get total-amount scholarship)) ERR_INSUFFICIENT_FUNDS)
+    (asserts! (< (get current-recipients scholarship) (get max-recipients scholarship)) ERR_INVALID_STATUS)
+    (asserts! (is-none (map-get? scholarship-allocations { scholarship-id: scholarship-id, recipient-id: recipient-id })) ERR_ALREADY_ALLOCATED)
+    
+    (map-set scholarship-allocations
+      { scholarship-id: scholarship-id, recipient-id: recipient-id }
+      {
+        amount: amount,
+        allocated-at: stacks-block-height,
+        is-distributed: false,
+        distributed-at: none
+      }
+    )
+    
+    (map-set scholarships
+      { scholarship-id: scholarship-id }
+      (merge scholarship {
+        allocated-amount: (+ (get allocated-amount scholarship) amount),
+        current-recipients: (+ (get current-recipients scholarship) u1)
+      })
+    )
+    
+    (map-set scholarship-applications
+      { scholarship-id: scholarship-id, recipient-id: recipient-id }
+      (merge application { status: "approved" })
+    )
+    
+    (ok true)
+  )
+)
+
+(define-public (distribute-scholarship (scholarship-id uint) (recipient-id uint))
+  (let (
+    (allocation (unwrap! (map-get? scholarship-allocations { scholarship-id: scholarship-id, recipient-id: recipient-id }) ERR_NOT_FOUND))
+    (recipient (unwrap! (map-get? recipients { recipient-id: recipient-id }) ERR_NOT_FOUND))
+  )
+    (asserts! (not (get is-distributed allocation)) ERR_INVALID_STATUS)
+    
+    (try! (as-contract (stx-transfer? (get amount allocation) tx-sender (get wallet recipient))))
+    
+    (map-set scholarship-allocations
+      { scholarship-id: scholarship-id, recipient-id: recipient-id }
+      (merge allocation {
+        is-distributed: true,
+        distributed-at: (some stacks-block-height)
+      })
+    )
+    
+    (ok true)
+  )
+)
+
+(define-public (add-admin (admin principal) (can-verify bool) (can-allocate bool))
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+    (map-set admin-permissions
+      { admin: admin }
+      { can-verify: can-verify, can-allocate: can-allocate }
+    )
+    (ok true)
+  )
+)
+
+(define-public (deactivate-scholarship (scholarship-id uint))
+  (let ((scholarship (unwrap! (map-get? scholarships { scholarship-id: scholarship-id }) ERR_NOT_FOUND)))
+    (asserts! (is-eq tx-sender (get creator scholarship)) ERR_UNAUTHORIZED)
+    
+    (map-set scholarships
+      { scholarship-id: scholarship-id }
+      (merge scholarship { is-active: false })
+    )
+    (ok true)
+  )
+)
+
+(define-read-only (get-scholarship (scholarship-id uint))
+  (map-get? scholarships { scholarship-id: scholarship-id })
+)
+
+(define-read-only (get-recipient (recipient-id uint))
+  (map-get? recipients { recipient-id: recipient-id })
+)
+
+(define-read-only (get-allocation (scholarship-id uint) (recipient-id uint))
+  (map-get? scholarship-allocations { scholarship-id: scholarship-id, recipient-id: recipient-id })
+)
+
+(define-read-only (get-application (scholarship-id uint) (recipient-id uint))
+  (map-get? scholarship-applications { scholarship-id: scholarship-id, recipient-id: recipient-id })
+)
+
+(define-read-only (get-scholarship-stats (scholarship-id uint))
+  (let ((scholarship (unwrap! (map-get? scholarships { scholarship-id: scholarship-id }) ERR_NOT_FOUND)))
+    (ok {
+      total-amount: (get total-amount scholarship),
+      allocated-amount: (get allocated-amount scholarship),
+      remaining-amount: (- (get total-amount scholarship) (get allocated-amount scholarship)),
+      current-recipients: (get current-recipients scholarship),
+      max-recipients: (get max-recipients scholarship),
+      is-active: (get is-active scholarship)
+    })
+  )
+)
+
+(define-private (calculate-eligibility-score (gpa uint) (financial-need-score uint))
+  (+ (* gpa u25) (* financial-need-score u10))
+)
+
+(define-read-only (get-recipient-eligibility (recipient-id uint))
+  (let ((recipient (unwrap! (map-get? recipients { recipient-id: recipient-id }) ERR_NOT_FOUND)))
+    (ok (calculate-eligibility-score (get gpa recipient) (get financial-need-score recipient)))
+  )
+)
+
+(define-private (calculate-match-score (scholarship-id uint) (recipient-id uint))
+  (let (
+    (scholarship (unwrap! (map-get? scholarships { scholarship-id: scholarship-id }) u0))
+    (recipient (unwrap! (map-get? recipients { recipient-id: recipient-id }) u0))
+  )
+    (let (
+      (gpa-score (if (>= (get gpa recipient) (get min-gpa scholarship)) u100 u0))
+      (financial-score (if (<= (get financial-need-score recipient) (get max-financial-need scholarship)) u100 u0))
+      (field-match (if (is-eq (get field-of-study recipient) (get field-of-study scholarship)) u200 u0))
+      (priority-bonus (* (get priority-weight scholarship) u10))
+      (deadline-bonus (if (> (get application-deadline scholarship) stacks-block-height) u50 u0))
+    )
+      (+ gpa-score financial-score field-match priority-bonus deadline-bonus)
+    )
+  )
+)
+
+(define-read-only (get-scholarship-match-score (scholarship-id uint) (recipient-id uint))
+  (ok (calculate-match-score scholarship-id recipient-id))
+)
+
+(define-read-only (find-matching-scholarships (recipient-id uint))
+  (let ((recipient (unwrap! (map-get? recipients { recipient-id: recipient-id }) ERR_NOT_FOUND)))
+    (ok (list 
+      {
+        scholarship-id: u1,
+        match-score: (calculate-match-score u1 recipient-id),
+        is-eligible: (>= (calculate-match-score u1 recipient-id) u150)
+      }
+      {
+        scholarship-id: u2,
+        match-score: (calculate-match-score u2 recipient-id),
+        is-eligible: (>= (calculate-match-score u2 recipient-id) u150)
+      }
+      {
+        scholarship-id: u3,
+        match-score: (calculate-match-score u3 recipient-id),
+        is-eligible: (>= (calculate-match-score u3 recipient-id) u150)
+      }
+      {
+        scholarship-id: u4,
+        match-score: (calculate-match-score u4 recipient-id),
+        is-eligible: (>= (calculate-match-score u4 recipient-id) u150)
+      }
+      {
+        scholarship-id: u5,
+        match-score: (calculate-match-score u5 recipient-id),
+        is-eligible: (>= (calculate-match-score u5 recipient-id) u150)
+      }
+    ))
+  )
+)
+
+(define-private (get-max (a uint) (b uint))
+  (if (>= a b) a b)
+)
+
+(define-read-only (get-best-scholarship-match (recipient-id uint))
+  (let (
+    (recipient (unwrap! (map-get? recipients { recipient-id: recipient-id }) ERR_NOT_FOUND))
+    (score1 (calculate-match-score u1 recipient-id))
+    (score2 (calculate-match-score u2 recipient-id))
+    (score3 (calculate-match-score u3 recipient-id))
+    (score4 (calculate-match-score u4 recipient-id))
+    (score5 (calculate-match-score u5 recipient-id))
+  )
+    (let ((max-score (get-max (get-max (get-max (get-max score1 score2) score3) score4) score5)))
+      (if (is-eq max-score score1)
+        (ok { scholarship-id: u1, match-score: score1 })
+        (if (is-eq max-score score2)
+          (ok { scholarship-id: u2, match-score: score2 })
+          (if (is-eq max-score score3)
+            (ok { scholarship-id: u3, match-score: score3 })
+            (if (is-eq max-score score4)
+              (ok { scholarship-id: u4, match-score: score4 })
+              (ok { scholarship-id: u5, match-score: score5 })
+            )
+          )
+        )
+      )
+    )
+  )
+)
+
+(define-read-only (check-scholarship-eligibility (scholarship-id uint) (recipient-id uint))
+  (let (
+    (scholarship (unwrap! (map-get? scholarships { scholarship-id: scholarship-id }) ERR_NOT_FOUND))
+    (recipient (unwrap! (map-get? recipients { recipient-id: recipient-id }) ERR_NOT_FOUND))
+  )
+    (ok {
+      meets-gpa: (>= (get gpa recipient) (get min-gpa scholarship)),
+      meets-financial-need: (<= (get financial-need-score recipient) (get max-financial-need scholarship)),
+      field-matches: (is-eq (get field-of-study recipient) (get field-of-study scholarship)),
+      is-verified: (get is-verified recipient),
+      deadline-valid: (> (get application-deadline scholarship) stacks-block-height),
+      overall-eligible: (and 
+        (>= (get gpa recipient) (get min-gpa scholarship))
+        (<= (get financial-need-score recipient) (get max-financial-need scholarship))
+        (get is-verified recipient)
+        (> (get application-deadline scholarship) stacks-block-height)
+      )
+    })
+  )
+)
+
+(define-read-only (get-scholarship-recommendations (recipient-id uint))
+  (let ((recipient (unwrap! (map-get? recipients { recipient-id: recipient-id }) ERR_NOT_FOUND)))
+    (asserts! (get is-verified recipient) ERR_NOT_ELIGIBLE)
+    (ok (filter eligible-scholarship 
+      (list 
+        {scholarship-id: u1, score: (calculate-match-score u1 recipient-id)}
+        {scholarship-id: u2, score: (calculate-match-score u2 recipient-id)}
+        {scholarship-id: u3, score: (calculate-match-score u3 recipient-id)}
+        {scholarship-id: u4, score: (calculate-match-score u4 recipient-id)}
+        {scholarship-id: u5, score: (calculate-match-score u5 recipient-id)}
+      )
+    ))
+  )
+)
+
+(define-private (eligible-scholarship (item {scholarship-id: uint, score: uint}))
+  (>= (get score item) u150)
+)
