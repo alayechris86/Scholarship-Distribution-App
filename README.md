@@ -12,6 +12,7 @@ A decentralized scholarship distribution platform built on Stacks blockchain usi
 - 💰 **Secure Distribution**: Direct STX transfers to verified recipients
 - 📊 **Transparency**: Public visibility of all allocations and distributions
 - 🔐 **Access Control**: Role-based permissions for admins and scholarship creators
+- 🎯 **Smart Matching**: AI-powered scholarship recommendation system with compatibility scoring
 
 ## 🚀 Quick Start
 
@@ -47,9 +48,13 @@ clarinet integrate
 (contract-call? .scholarship-distribution-app create-scholarship 
   "Merit Scholarship" 
   "For outstanding academic performance" 
-  u1000000 ; 1000 STX
-  u1000    ; deadline block
-  u10)     ; max 10 recipients
+  u1000000      ; 1000 STX
+  u1000         ; deadline block
+  u10           ; max 10 recipients
+  u300          ; min GPA (3.0)
+  u8            ; max financial need
+  "engineering" ; field of study
+  u5)           ; priority weight
 ```
 
 2. **Review Applications**: Monitor applications and allocate funds to deserving candidates
@@ -62,8 +67,9 @@ clarinet integrate
 ```clarity
 (contract-call? .scholarship-distribution-app register-recipient 
   "John Doe" 
-  u350     ; GPA (3.50 * 100)
-  u8)      ; Financial need score (1-10)
+  u350          ; GPA (3.50 * 100)
+  u8            ; Financial need score (1-10)
+  "engineering") ; Field of study
 ```
 
 2. **Apply for Scholarships**:
@@ -73,7 +79,12 @@ clarinet integrate
   u1) ; recipient-id
 ```
 
-3. **Receive Funds**: Automatically receive STX upon approval and distribution
+3. **Get Smart Recommendations**:
+```clarity
+(contract-call? .scholarship-distribution-app get-scholarship-recommendations u1)
+```
+
+4. **Receive Funds**: Automatically receive STX upon approval and distribution
 
 ### For Admins 👮‍♀️
 
@@ -114,6 +125,10 @@ clarinet integrate
 | `get-application` | Get application status |
 | `get-scholarship-stats` | Get scholarship statistics |
 | `get-recipient-eligibility` | Calculate eligibility score |
+| `find-matching-scholarships` | Find compatible scholarships for recipient |
+| `get-best-scholarship-match` | Get highest-scoring scholarship match |
+| `check-scholarship-eligibility` | Check detailed eligibility criteria |
+| `get-scholarship-recommendations` | Get filtered recommendations |
 
 ## 🏗️ Smart Contract Architecture
 
@@ -125,14 +140,24 @@ The contract uses several key data structures:
 - **Allocations**: Record approved funding allocations
 - **Admin Permissions**: Control access to sensitive operations
 
-## 📊 Eligibility Scoring
+## 📊 Eligibility & Matching System
 
+### Base Eligibility Scoring
 Recipients are scored based on:
 - **GPA Weight**: 25x multiplier (max 400 GPA = 10,000 points)
 - **Financial Need**: 10x multiplier (1-10 scale = 10-100 points)
 - **Total Score**: GPA points + Financial need points
 
 Example: 3.5 GPA + 8 financial need = (350 × 25) + (8 × 10) = 8,830 points
+
+### Smart Matching Algorithm
+The matching system calculates compatibility scores using:
+- **GPA Match**: 100 points if meets minimum GPA requirement
+- **Financial Need**: 100 points if within acceptable range
+- **Field Match**: 200 points for exact field of study match
+- **Priority Bonus**: Priority weight × 10 (up to 100 points)
+- **Deadline Bonus**: 50 points if application deadline is valid
+- **Threshold**: 150+ points required for recommendations
 
 ## 🛡️ Security Features
 
