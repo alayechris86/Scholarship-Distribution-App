@@ -13,6 +13,7 @@ A decentralized scholarship distribution platform built on Stacks blockchain usi
 - 📊 **Transparency**: Public visibility of all allocations and distributions
 - 🔐 **Access Control**: Role-based permissions for admins and scholarship creators
 - 🎯 **Smart Matching**: AI-powered scholarship recommendation system with compatibility scoring
+- 📈 **Milestone System**: Progressive distribution based on academic performance milestones
 
 ## 🚀 Quick Start
 
@@ -57,9 +58,20 @@ clarinet integrate
   u5)           ; priority weight
 ```
 
-2. **Review Applications**: Monitor applications and allocate funds to deserving candidates
+2. **Create Performance Milestones**:
+```clarity
+(contract-call? .scholarship-distribution-app create-milestone 
+  u1                    ; scholarship-id
+  "Semester 1 Complete" ; title
+  "Maintain 3.0+ GPA"   ; description
+  u300                  ; required GPA
+  u25                   ; 25% of funds
+  u2000)                ; deadline block
+```
 
-3. **Distribute Funds**: Execute distribution to approved recipients
+3. **Review Applications**: Monitor applications and allocate funds to deserving candidates
+
+4. **Distribute Funds**: Execute distribution to approved recipients
 
 ### For Students 🎓
 
@@ -84,7 +96,16 @@ clarinet integrate
 (contract-call? .scholarship-distribution-app get-scholarship-recommendations u1)
 ```
 
-4. **Receive Funds**: Automatically receive STX upon approval and distribution
+4. **Submit Milestone Claims**:
+```clarity
+(contract-call? .scholarship-distribution-app submit-milestone-claim 
+  u1   ; scholarship-id
+  u1   ; recipient-id
+  u1   ; milestone-id
+  u320) ; current GPA
+```
+
+5. **Receive Funds**: Progressive STX distribution upon milestone completion
 
 ### For Admins 👮‍♀️
 
@@ -93,7 +114,15 @@ clarinet integrate
 (contract-call? .scholarship-distribution-app verify-recipient u1)
 ```
 
-2. **Allocate Scholarships**:
+2. **Verify Milestone Claims**:
+```clarity
+(contract-call? .scholarship-distribution-app verify-milestone-claim 
+  u1 ; scholarship-id
+  u1 ; recipient-id
+  u1) ; milestone-id
+```
+
+3. **Allocate Scholarships**:
 ```clarity
 (contract-call? .scholarship-distribution-app allocate-scholarship 
   u1      ; scholarship-id
@@ -113,6 +142,10 @@ clarinet integrate
 | `apply-for-scholarship` | Apply for available scholarship | Verified Recipients |
 | `allocate-scholarship` | Allocate funds to recipient | Creator/Admin |
 | `distribute-scholarship` | Transfer funds to recipient | Creator/Admin |
+| `create-milestone` | Create performance milestones | Creator/Owner |
+| `submit-milestone-claim` | Submit academic progress | Recipients |
+| `verify-milestone-claim` | Verify milestone completion | Admin/Owner |
+| `distribute-milestone-reward` | Transfer milestone rewards | Creator/Admin |
 | `add-admin` | Grant admin permissions | Owner Only |
 
 ### Read-Only Functions
@@ -129,6 +162,11 @@ clarinet integrate
 | `get-best-scholarship-match` | Get highest-scoring scholarship match |
 | `check-scholarship-eligibility` | Check detailed eligibility criteria |
 | `get-scholarship-recommendations` | Get filtered recommendations |
+| `get-milestone` | Get milestone details |
+| `get-milestone-claim` | Get claim status |
+| `get-recipient-progress` | Get progress tracking |
+| `get-milestone-status` | Get detailed milestone status |
+| `get-available-milestones` | List scholarship milestones |
 
 ## 🏗️ Smart Contract Architecture
 
@@ -139,6 +177,9 @@ The contract uses several key data structures:
 - **Applications**: Manage scholarship applications and eligibility
 - **Allocations**: Record approved funding allocations
 - **Admin Permissions**: Control access to sensitive operations
+- **Milestones**: Define performance-based funding stages
+- **Claims**: Track milestone submissions and verifications
+- **Progress**: Monitor recipient academic advancement
 
 ## 📊 Eligibility & Matching System
 
@@ -158,6 +199,14 @@ The matching system calculates compatibility scores using:
 - **Priority Bonus**: Priority weight × 10 (up to 100 points)
 - **Deadline Bonus**: 50 points if application deadline is valid
 - **Threshold**: 150+ points required for recommendations
+
+### Progressive Milestone System
+Milestone-based distribution enables:
+- **Performance Tracking**: Monitor GPA requirements and academic progress
+- **Risk Reduction**: Distribute funds only after achievement verification
+- **Incentive Structure**: Percentage-based rewards for milestone completion
+- **Admin Verification**: Manual verification of academic achievements
+- **Automated Distribution**: Direct STX transfer upon verified completion
 
 ## 🛡️ Security Features
 

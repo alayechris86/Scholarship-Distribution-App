@@ -8,9 +8,13 @@
 (define-constant ERR_ALREADY_ALLOCATED (err u106))
 (define-constant ERR_NOT_ELIGIBLE (err u107))
 (define-constant ERR_NO_MATCHES (err u108))
+(define-constant ERR_MILESTONE_NOT_MET (err u109))
+(define-constant ERR_MILESTONE_ALREADY_CLAIMED (err u110))
+(define-constant ERR_INVALID_MILESTONE (err u111))
 
 (define-data-var next-scholarship-id uint u1)
 (define-data-var next-recipient-id uint u1)
+(define-data-var next-milestone-id uint u1)
 
 (define-map scholarships
   { scholarship-id: uint }
@@ -66,6 +70,41 @@
 (define-map admin-permissions
   { admin: principal }
   { can-verify: bool, can-allocate: bool }
+)
+
+(define-map scholarship-milestones
+  { scholarship-id: uint, milestone-id: uint }
+  {
+    title: (string-ascii 50),
+    description: (string-ascii 100),
+    required-gpa: uint,
+    percentage-of-funds: uint,
+    deadline-blocks: uint,
+    is-active: bool
+  }
+)
+
+(define-map milestone-claims
+  { scholarship-id: uint, recipient-id: uint, milestone-id: uint }
+  {
+    current-gpa: uint,
+    submitted-at: uint,
+    verified-by: (optional principal),
+    is-approved: bool,
+    distributed-amount: uint,
+    distributed-at: (optional uint)
+  }
+)
+
+(define-map recipient-progress
+  { scholarship-id: uint, recipient-id: uint }
+  {
+    total-milestones: uint,
+    completed-milestones: uint,
+    total-earned: uint,
+    current-gpa: uint,
+    last-update: uint
+  }
 )
 
 (define-public (create-scholarship (name (string-ascii 50)) (description (string-ascii 200)) (total-amount uint) (application-deadline uint) (max-recipients uint) (min-gpa uint) (max-financial-need uint) (field-of-study (string-ascii 30)) (priority-weight uint))
@@ -407,4 +446,179 @@
 
 (define-private (eligible-scholarship (item {scholarship-id: uint, score: uint}))
   (>= (get score item) u150)
+)
+
+(define-public (create-milestone (scholarship-id uint) (title (string-ascii 50)) (description (string-ascii 100)) (required-gpa uint) (percentage-of-funds uint) (deadline-blocks uint))
+  (let (
+    (milestone-id (var-get next-milestone-id))
+    (scholarship (unwrap! (map-get? scholarships { scholarship-id: scholarship-id }) ERR_NOT_FOUND))
+  )
+    (asserts! (or (is-eq tx-sender (get creator scholarship)) (is-eq tx-sender CONTRACT_OWNER)) ERR_UNAUTHORIZED)
+    (asserts! (<= required-gpa u400) ERR_INVALID_AMOUNT)
+    (asserts! (and (> percentage-of-funds u0) (<= percentage-of-funds u100)) ERR_INVALID_AMOUNT)
+    (asserts! (> deadline-blocks stacks-block-height) ERR_INVALID_STATUS)
+    
+    (map-set scholarship-milestones
+      { scholarship-id: scholarship-id, milestone-id: milestone-id }
+      {
+        title: title,
+        description: description,
+        required-gpa: required-gpa,
+        percentage-of-funds: percentage-of-funds,
+        deadline-blocks: deadline-blocks,
+        is-active: true
+      }
+    )
+    
+    (var-set next-milestone-id (+ milestone-id u1))
+    (ok milestone-id)
+  )
+)
+
+(define-public (submit-milestone-claim (scholarship-id uint) (recipient-id uint) (milestone-id uint) (current-gpa uint))
+  (let (
+    (milestone (unwrap! (map-get? scholarship-milestones { scholarship-id: scholarship-id, milestone-id: milestone-id }) ERR_NOT_FOUND))
+    (recipient (unwrap! (map-get? recipients { recipient-id: recipient-id }) ERR_NOT_FOUND))
+    (allocation (unwrap! (map-get? scholarship-allocations { scholarship-id: scholarship-id, recipient-id: recipient-id }) ERR_NOT_FOUND))
+  )
+    (asserts! (is-eq (get wallet recipient) tx-sender) ERR_UNAUTHORIZED)
+    (asserts! (get is-active milestone) ERR_INVALID_STATUS)
+    (asserts! (<= stacks-block-height (get deadline-blocks milestone)) ERR_INVALID_STATUS)
+    (asserts! (>= current-gpa (get required-gpa milestone)) ERR_MILESTONE_NOT_MET)
+    (asserts! (is-none (map-get? milestone-claims { scholarship-id: scholarship-id, recipient-id: recipient-id, milestone-id: milestone-id })) ERR_MILESTONE_ALREADY_CLAIMED)
+    
+    (map-set milestone-claims
+      { scholarship-id: scholarship-id, recipient-id: recipient-id, milestone-id: milestone-id }
+      {
+        current-gpa: current-gpa,
+        submitted-at: stacks-block-height,
+        verified-by: none,
+        is-approved: false,
+        distributed-amount: u0,
+        distributed-at: none
+      }
+    )
+    (ok true)
+  )
+)
+
+(define-public (verify-milestone-claim (scholarship-id uint) (recipient-id uint) (milestone-id uint))
+  (let (
+    (claim (unwrap! (map-get? milestone-claims { scholarship-id: scholarship-id, recipient-id: recipient-id, milestone-id: milestone-id }) ERR_NOT_FOUND))
+    (milestone (unwrap! (map-get? scholarship-milestones { scholarship-id: scholarship-id, milestone-id: milestone-id }) ERR_NOT_FOUND))
+    (allocation (unwrap! (map-get? scholarship-allocations { scholarship-id: scholarship-id, recipient-id: recipient-id }) ERR_NOT_FOUND))
+  )
+    (asserts! (or (is-eq tx-sender CONTRACT_OWNER) (default-to false (get can-verify (map-get? admin-permissions { admin: tx-sender })))) ERR_UNAUTHORIZED)
+    (asserts! (not (get is-approved claim)) ERR_MILESTONE_ALREADY_CLAIMED)
+    
+    (let ((distribution-amount (/ (* (get amount allocation) (get percentage-of-funds milestone)) u100)))
+      (map-set milestone-claims
+        { scholarship-id: scholarship-id, recipient-id: recipient-id, milestone-id: milestone-id }
+        (merge claim {
+          verified-by: (some tx-sender),
+          is-approved: true,
+          distributed-amount: distribution-amount
+        })
+      )
+      (ok distribution-amount)
+    )
+  )
+)
+
+(define-public (distribute-milestone-reward (scholarship-id uint) (recipient-id uint) (milestone-id uint))
+  (let (
+    (claim (unwrap! (map-get? milestone-claims { scholarship-id: scholarship-id, recipient-id: recipient-id, milestone-id: milestone-id }) ERR_NOT_FOUND))
+    (recipient (unwrap! (map-get? recipients { recipient-id: recipient-id }) ERR_NOT_FOUND))
+  )
+    (asserts! (get is-approved claim) ERR_MILESTONE_NOT_MET)
+    (asserts! (is-none (get distributed-at claim)) ERR_MILESTONE_ALREADY_CLAIMED)
+    
+    (try! (as-contract (stx-transfer? (get distributed-amount claim) tx-sender (get wallet recipient))))
+    
+    (map-set milestone-claims
+      { scholarship-id: scholarship-id, recipient-id: recipient-id, milestone-id: milestone-id }
+      (merge claim { distributed-at: (some stacks-block-height) })
+    )
+    
+    (let ((progress (default-to 
+      { total-milestones: u1, completed-milestones: u0, total-earned: u0, current-gpa: u0, last-update: stacks-block-height }
+      (map-get? recipient-progress { scholarship-id: scholarship-id, recipient-id: recipient-id }))))
+      
+      (map-set recipient-progress
+        { scholarship-id: scholarship-id, recipient-id: recipient-id }
+        {
+          total-milestones: (get total-milestones progress),
+          completed-milestones: (+ (get completed-milestones progress) u1),
+          total-earned: (+ (get total-earned progress) (get distributed-amount claim)),
+          current-gpa: (get current-gpa claim),
+          last-update: stacks-block-height
+        }
+      )
+    )
+    (ok true)
+  )
+)
+
+(define-public (deactivate-milestone (scholarship-id uint) (milestone-id uint))
+  (let (
+    (milestone (unwrap! (map-get? scholarship-milestones { scholarship-id: scholarship-id, milestone-id: milestone-id }) ERR_NOT_FOUND))
+    (scholarship (unwrap! (map-get? scholarships { scholarship-id: scholarship-id }) ERR_NOT_FOUND))
+  )
+    (asserts! (is-eq tx-sender (get creator scholarship)) ERR_UNAUTHORIZED)
+    
+    (map-set scholarship-milestones
+      { scholarship-id: scholarship-id, milestone-id: milestone-id }
+      (merge milestone { is-active: false })
+    )
+    (ok true)
+  )
+)
+
+(define-read-only (get-milestone (scholarship-id uint) (milestone-id uint))
+  (map-get? scholarship-milestones { scholarship-id: scholarship-id, milestone-id: milestone-id })
+)
+
+(define-read-only (get-milestone-claim (scholarship-id uint) (recipient-id uint) (milestone-id uint))
+  (map-get? milestone-claims { scholarship-id: scholarship-id, recipient-id: recipient-id, milestone-id: milestone-id })
+)
+
+(define-read-only (get-recipient-progress (scholarship-id uint) (recipient-id uint))
+  (map-get? recipient-progress { scholarship-id: scholarship-id, recipient-id: recipient-id })
+)
+
+(define-read-only (get-milestone-status (scholarship-id uint) (recipient-id uint) (milestone-id uint))
+  (let (
+    (milestone (unwrap! (map-get? scholarship-milestones { scholarship-id: scholarship-id, milestone-id: milestone-id }) ERR_NOT_FOUND))
+    (claim (map-get? milestone-claims { scholarship-id: scholarship-id, recipient-id: recipient-id, milestone-id: milestone-id }))
+  )
+    (ok {
+      milestone-active: (get is-active milestone),
+      deadline-valid: (> (get deadline-blocks milestone) stacks-block-height),
+      claim-submitted: (is-some claim),
+      is-approved: (if (is-some claim) (get is-approved (unwrap-panic claim)) false),
+      is-distributed: (if (is-some claim) (is-some (get distributed-at (unwrap-panic claim))) false),
+      required-gpa: (get required-gpa milestone),
+      reward-percentage: (get percentage-of-funds milestone)
+    })
+  )
+)
+
+(define-read-only (get-available-milestones (scholarship-id uint))
+  (ok (list
+    {
+      milestone-id: u1,
+      is-active: (default-to false (get is-active (map-get? scholarship-milestones { scholarship-id: scholarship-id, milestone-id: u1 }))),
+      title: (default-to "" (get title (map-get? scholarship-milestones { scholarship-id: scholarship-id, milestone-id: u1 })))
+    }
+    {
+      milestone-id: u2,
+      is-active: (default-to false (get is-active (map-get? scholarship-milestones { scholarship-id: scholarship-id, milestone-id: u2 }))),
+      title: (default-to "" (get title (map-get? scholarship-milestones { scholarship-id: scholarship-id, milestone-id: u2 })))
+    }
+    {
+      milestone-id: u3,
+      is-active: (default-to false (get is-active (map-get? scholarship-milestones { scholarship-id: scholarship-id, milestone-id: u3 }))),
+      title: (default-to "" (get title (map-get? scholarship-milestones { scholarship-id: scholarship-id, milestone-id: u3 })))
+    }
+  ))
 )
