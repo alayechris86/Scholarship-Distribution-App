@@ -11,6 +11,9 @@
 (define-constant ERR_MILESTONE_NOT_MET (err u109))
 (define-constant ERR_MILESTONE_ALREADY_CLAIMED (err u110))
 (define-constant ERR_INVALID_MILESTONE (err u111))
+(define-constant ERR_DEADLINE_NOT_PASSED (err u112))
+(define-constant ERR_FUNDS_ALREADY_WITHDRAWN (err u113))
+(define-constant ERR_SCHOLARSHIP_NOT_EXPIRED (err u114))
 
 (define-data-var next-scholarship-id uint u1)
 (define-data-var next-recipient-id uint u1)
@@ -104,6 +107,27 @@
     total-earned: uint,
     current-gpa: uint,
     last-update: uint
+  }
+)
+
+(define-map scholarship-withdrawals
+  { scholarship-id: uint }
+  {
+    withdrawn-amount: uint,
+    withdrawn-at: (optional uint),
+    withdrawn-by: (optional principal),
+    reason: (string-ascii 50),
+    is-expired: bool
+  }
+)
+
+(define-map allocation-forfeitures
+  { scholarship-id: uint, recipient-id: uint }
+  {
+    forfeited-amount: uint,
+    forfeited-at: uint,
+    reason: (string-ascii 100),
+    returned-to-pool: bool
   }
 )
 
@@ -621,4 +645,225 @@
       title: (default-to "" (get title (map-get? scholarship-milestones { scholarship-id: scholarship-id, milestone-id: u3 })))
     }
   ))
+)
+
+(define-public (withdraw-unallocated-funds (scholarship-id uint))
+  (let (
+    (scholarship (unwrap! (map-get? scholarships { scholarship-id: scholarship-id }) ERR_NOT_FOUND))
+    (withdrawal (map-get? scholarship-withdrawals { scholarship-id: scholarship-id }))
+  )
+    (asserts! (is-eq tx-sender (get creator scholarship)) ERR_UNAUTHORIZED)
+    (asserts! (> stacks-block-height (get application-deadline scholarship)) ERR_DEADLINE_NOT_PASSED)
+    (asserts! (is-none (get withdrawn-at withdrawal)) ERR_FUNDS_ALREADY_WITHDRAWN)
+    
+    (let ((unallocated-funds (- (get total-amount scholarship) (get allocated-amount scholarship))))
+      (asserts! (> unallocated-funds u0) ERR_INSUFFICIENT_FUNDS)
+      
+      (try! (as-contract (stx-transfer? unallocated-funds tx-sender (get creator scholarship))))
+      
+      (map-set scholarship-withdrawals
+        { scholarship-id: scholarship-id }
+        {
+          withdrawn-amount: unallocated-funds,
+          withdrawn-at: (some stacks-block-height),
+          withdrawn-by: (some tx-sender),
+          reason: "unallocated-after-deadline",
+          is-expired: false
+        }
+      )
+      (ok unallocated-funds)
+    )
+  )
+)
+
+(define-public (forfeit-allocation (scholarship-id uint) (recipient-id uint) (reason (string-ascii 100)))
+  (let (
+    (allocation (unwrap! (map-get? scholarship-allocations { scholarship-id: scholarship-id, recipient-id: recipient-id }) ERR_NOT_FOUND))
+    (recipient (unwrap! (map-get? recipients { recipient-id: recipient-id }) ERR_NOT_FOUND))
+    (scholarship (unwrap! (map-get? scholarships { scholarship-id: scholarship-id }) ERR_NOT_FOUND))
+  )
+    (asserts! (is-eq tx-sender (get wallet recipient)) ERR_UNAUTHORIZED)
+    (asserts! (not (get is-distributed allocation)) ERR_INVALID_STATUS)
+    (asserts! (is-none (map-get? allocation-forfeitures { scholarship-id: scholarship-id, recipient-id: recipient-id })) ERR_ALREADY_EXISTS)
+    
+    (map-set allocation-forfeitures
+      { scholarship-id: scholarship-id, recipient-id: recipient-id }
+      {
+        forfeited-amount: (get amount allocation),
+        forfeited-at: stacks-block-height,
+        reason: reason,
+        returned-to-pool: false
+      }
+    )
+    
+    (map-set scholarships
+      { scholarship-id: scholarship-id }
+      (merge scholarship {
+        allocated-amount: (- (get allocated-amount scholarship) (get amount allocation)),
+        current-recipients: (- (get current-recipients scholarship) u1)
+      })
+    )
+    (ok true)
+  )
+)
+
+(define-public (recover-expired-funds (scholarship-id uint))
+  (let (
+    (scholarship (unwrap! (map-get? scholarships { scholarship-id: scholarship-id }) ERR_NOT_FOUND))
+    (withdrawal (map-get? scholarship-withdrawals { scholarship-id: scholarship-id }))
+  )
+    (asserts! (is-eq tx-sender (get creator scholarship)) ERR_UNAUTHORIZED)
+    (asserts! (> stacks-block-height (+ (get application-deadline scholarship) u4320)) ERR_SCHOLARSHIP_NOT_EXPIRED)
+    (asserts! (is-none (get withdrawn-at withdrawal)) ERR_FUNDS_ALREADY_WITHDRAWN)
+    
+    (let ((remaining-funds (- (get total-amount scholarship) (get allocated-amount scholarship))))
+      (asserts! (> remaining-funds u0) ERR_INSUFFICIENT_FUNDS)
+      
+      (try! (as-contract (stx-transfer? remaining-funds tx-sender (get creator scholarship))))
+      
+      (map-set scholarship-withdrawals
+        { scholarship-id: scholarship-id }
+        {
+          withdrawn-amount: remaining-funds,
+          withdrawn-at: (some stacks-block-height),
+          withdrawn-by: (some tx-sender),
+          reason: "expired-scholarship",
+          is-expired: true
+        }
+      )
+      
+      (map-set scholarships
+        { scholarship-id: scholarship-id }
+        (merge scholarship { is-active: false })
+      )
+      (ok remaining-funds)
+    )
+  )
+)
+
+(define-public (reclaim-forfeited-funds (scholarship-id uint))
+  (let (
+    (scholarship (unwrap! (map-get? scholarships { scholarship-id: scholarship-id }) ERR_NOT_FOUND))
+  )
+    (asserts! (is-eq tx-sender (get creator scholarship)) ERR_UNAUTHORIZED)
+    
+    (let (
+      (forfeiture1 (map-get? allocation-forfeitures { scholarship-id: scholarship-id, recipient-id: u1 }))
+      (forfeiture2 (map-get? allocation-forfeitures { scholarship-id: scholarship-id, recipient-id: u2 }))
+      (forfeiture3 (map-get? allocation-forfeitures { scholarship-id: scholarship-id, recipient-id: u3 }))
+    )
+      (let (
+        (total-forfeited (+ 
+          (if (is-some forfeiture1) 
+            (if (not (get returned-to-pool (unwrap-panic forfeiture1))) (get forfeited-amount (unwrap-panic forfeiture1)) u0) 
+            u0)
+          (+ 
+            (if (is-some forfeiture2) 
+              (if (not (get returned-to-pool (unwrap-panic forfeiture2))) (get forfeited-amount (unwrap-panic forfeiture2)) u0) 
+              u0)
+            (if (is-some forfeiture3) 
+              (if (not (get returned-to-pool (unwrap-panic forfeiture3))) (get forfeited-amount (unwrap-panic forfeiture3)) u0) 
+              u0)
+          )
+        ))
+      )
+        (asserts! (> total-forfeited u0) ERR_INSUFFICIENT_FUNDS)
+        
+        (try! (as-contract (stx-transfer? total-forfeited tx-sender (get creator scholarship))))
+        
+        (if (is-some forfeiture1)
+          (map-set allocation-forfeitures
+            { scholarship-id: scholarship-id, recipient-id: u1 }
+            (merge (unwrap-panic forfeiture1) { returned-to-pool: true }))
+          true)
+        
+        (if (is-some forfeiture2)
+          (map-set allocation-forfeitures
+            { scholarship-id: scholarship-id, recipient-id: u2 }
+            (merge (unwrap-panic forfeiture2) { returned-to-pool: true }))
+          true)
+        
+        (if (is-some forfeiture3)
+          (map-set allocation-forfeitures
+            { scholarship-id: scholarship-id, recipient-id: u3 }
+            (merge (unwrap-panic forfeiture3) { returned-to-pool: true }))
+          true)
+        
+        (ok total-forfeited)
+      )
+    )
+  )
+)
+
+(define-public (emergency-withdraw (scholarship-id uint))
+  (let (
+    (scholarship (unwrap! (map-get? scholarships { scholarship-id: scholarship-id }) ERR_NOT_FOUND))
+    (withdrawal (map-get? scholarship-withdrawals { scholarship-id: scholarship-id }))
+  )
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+    (asserts! (is-none (get withdrawn-at withdrawal)) ERR_FUNDS_ALREADY_WITHDRAWN)
+    
+    (let ((contract-balance (- (get total-amount scholarship) (get allocated-amount scholarship))))
+      (asserts! (> contract-balance u0) ERR_INSUFFICIENT_FUNDS)
+      
+      (try! (as-contract (stx-transfer? contract-balance tx-sender (get creator scholarship))))
+      
+      (map-set scholarship-withdrawals
+        { scholarship-id: scholarship-id }
+        {
+          withdrawn-amount: contract-balance,
+          withdrawn-at: (some stacks-block-height),
+          withdrawn-by: (some tx-sender),
+          reason: "emergency-owner-withdrawal",
+          is-expired: false
+        }
+      )
+      
+      (map-set scholarships
+        { scholarship-id: scholarship-id }
+        (merge scholarship { is-active: false })
+      )
+      (ok contract-balance)
+    )
+  )
+)
+
+(define-read-only (get-withdrawal-info (scholarship-id uint))
+  (map-get? scholarship-withdrawals { scholarship-id: scholarship-id })
+)
+
+(define-read-only (get-forfeiture-info (scholarship-id uint) (recipient-id uint))
+  (map-get? allocation-forfeitures { scholarship-id: scholarship-id, recipient-id: recipient-id })
+)
+
+(define-read-only (calculate-withdrawable-amount (scholarship-id uint))
+  (let (
+    (scholarship (unwrap! (map-get? scholarships { scholarship-id: scholarship-id }) ERR_NOT_FOUND))
+    (withdrawal (map-get? scholarship-withdrawals { scholarship-id: scholarship-id }))
+  )
+    (ok {
+      total-amount: (get total-amount scholarship),
+      allocated-amount: (get allocated-amount scholarship),
+      withdrawable: (- (get total-amount scholarship) (get allocated-amount scholarship)),
+      already-withdrawn: (if (is-some withdrawal) (get withdrawn-amount (unwrap-panic withdrawal)) u0),
+      can-withdraw-now: (> stacks-block-height (get application-deadline scholarship)),
+      is-expired: (> stacks-block-height (+ (get application-deadline scholarship) u4320))
+    })
+  )
+)
+
+(define-read-only (get-scholarship-fund-status (scholarship-id uint))
+  (let (
+    (scholarship (unwrap! (map-get? scholarships { scholarship-id: scholarship-id }) ERR_NOT_FOUND))
+    (withdrawal (map-get? scholarship-withdrawals { scholarship-id: scholarship-id }))
+  )
+    (ok {
+      is-active: (get is-active scholarship),
+      deadline-passed: (> stacks-block-height (get application-deadline scholarship)),
+      is-expired: (> stacks-block-height (+ (get application-deadline scholarship) u4320)),
+      has-withdrawals: (is-some (get withdrawn-at withdrawal)),
+      unallocated-funds: (- (get total-amount scholarship) (get allocated-amount scholarship)),
+      allocation-rate: (/ (* (get allocated-amount scholarship) u100) (get total-amount scholarship))
+    })
+  )
 )

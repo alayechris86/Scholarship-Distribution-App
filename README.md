@@ -14,6 +14,7 @@ A decentralized scholarship distribution platform built on Stacks blockchain usi
 - 🔐 **Access Control**: Role-based permissions for admins and scholarship creators
 - 🎯 **Smart Matching**: AI-powered scholarship recommendation system with compatibility scoring
 - 📈 **Milestone System**: Progressive distribution based on academic performance milestones
+- 💸 **Fund Recovery**: Smart withdrawal mechanisms for unused and forfeited funds
 
 ## 🚀 Quick Start
 
@@ -73,6 +74,11 @@ clarinet integrate
 
 4. **Distribute Funds**: Execute distribution to approved recipients
 
+5. **Recover Unused Funds**:
+```clarity
+(contract-call? .scholarship-distribution-app withdraw-unallocated-funds u1)
+```
+
 ### For Students 🎓
 
 1. **Register as Recipient**:
@@ -105,7 +111,13 @@ clarinet integrate
   u320) ; current GPA
 ```
 
-5. **Receive Funds**: Progressive STX distribution upon milestone completion
+5. **Forfeit if Needed**:
+```clarity
+(contract-call? .scholarship-distribution-app forfeit-allocation 
+  u1 u1 "Unable to continue studies")
+```
+
+6. **Receive Funds**: Progressive STX distribution upon milestone completion
 
 ### For Admins 👮‍♀️
 
@@ -146,6 +158,11 @@ clarinet integrate
 | `submit-milestone-claim` | Submit academic progress | Recipients |
 | `verify-milestone-claim` | Verify milestone completion | Admin/Owner |
 | `distribute-milestone-reward` | Transfer milestone rewards | Creator/Admin |
+| `withdraw-unallocated-funds` | Withdraw unused funds after deadline | Creator |
+| `forfeit-allocation` | Recipient forfeits scholarship | Recipients |
+| `recover-expired-funds` | Recover funds from expired scholarship | Creator |
+| `reclaim-forfeited-funds` | Reclaim funds from forfeitures | Creator |
+| `emergency-withdraw` | Emergency fund recovery | Owner Only |
 | `add-admin` | Grant admin permissions | Owner Only |
 
 ### Read-Only Functions
@@ -167,6 +184,10 @@ clarinet integrate
 | `get-recipient-progress` | Get progress tracking |
 | `get-milestone-status` | Get detailed milestone status |
 | `get-available-milestones` | List scholarship milestones |
+| `get-withdrawal-info` | Get withdrawal history |
+| `get-forfeiture-info` | Get forfeiture details |
+| `calculate-withdrawable-amount` | Calculate available funds |
+| `get-scholarship-fund-status` | Get comprehensive fund status |
 
 ## 🏗️ Smart Contract Architecture
 
@@ -180,6 +201,8 @@ The contract uses several key data structures:
 - **Milestones**: Define performance-based funding stages
 - **Claims**: Track milestone submissions and verifications
 - **Progress**: Monitor recipient academic advancement
+- **Withdrawals**: Track fund recovery and withdrawal history
+- **Forfeitures**: Manage recipient-initiated scholarship forfeitures
 
 ## 📊 Eligibility & Matching System
 
@@ -207,6 +230,15 @@ Milestone-based distribution enables:
 - **Incentive Structure**: Percentage-based rewards for milestone completion
 - **Admin Verification**: Manual verification of academic achievements
 - **Automated Distribution**: Direct STX transfer upon verified completion
+
+### Smart Fund Recovery System
+The recovery system protects scholarship providers:
+- **Deadline-Based Withdrawal**: Recover unallocated funds after application deadline
+- **Expiration Recovery**: Automatic recovery after 4320 blocks (~30 days) post-deadline
+- **Recipient Forfeiture**: Students can forfeit scholarships they cannot complete
+- **Forfeited Fund Reclaim**: Providers reclaim funds from forfeited allocations
+- **Emergency Withdrawal**: Owner-controlled emergency fund recovery
+- **Transparent Tracking**: Complete audit trail of all withdrawals and forfeitures
 
 ## 🛡️ Security Features
 
