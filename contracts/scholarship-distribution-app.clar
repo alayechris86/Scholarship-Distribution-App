@@ -189,6 +189,24 @@
   )
 )
 
+(define-public (update-recipient-profile (recipient-id uint) (name (string-ascii 50)) (gpa uint) (financial-need-score uint) (field-of-study (string-ascii 30)))
+  (let ((recipient (unwrap! (map-get? recipients { recipient-id: recipient-id }) ERR_NOT_FOUND)))
+    (asserts! (is-eq (get wallet recipient) tx-sender) ERR_UNAUTHORIZED)
+    (asserts! (and (>= gpa u0) (<= gpa u400)) ERR_INVALID_AMOUNT)
+    (asserts! (and (>= financial-need-score u1) (<= financial-need-score u10)) ERR_INVALID_AMOUNT)
+    (map-set recipients
+      { recipient-id: recipient-id }
+      (merge recipient {
+        name: name,
+        gpa: gpa,
+        financial-need-score: financial-need-score,
+        field-of-study: field-of-study
+      })
+    )
+    (ok true)
+  )
+)
+
 (define-public (verify-recipient (recipient-id uint))
   (let ((recipient (unwrap! (map-get? recipients { recipient-id: recipient-id }) ERR_NOT_FOUND)))
     (asserts! (or (is-eq tx-sender CONTRACT_OWNER) (default-to false (get can-verify (map-get? admin-permissions { admin: tx-sender })))) ERR_UNAUTHORIZED)
