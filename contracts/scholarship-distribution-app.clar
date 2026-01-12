@@ -885,3 +885,19 @@
     })
   )
 )
+
+(define-public (top-up-scholarship (scholarship-id uint) (amount uint))
+  (let (
+    (scholarship (unwrap! (map-get? scholarships { scholarship-id: scholarship-id }) ERR_NOT_FOUND))
+  )
+    (asserts! (> amount u0) ERR_INVALID_AMOUNT)
+    (asserts! (or (is-eq tx-sender (get creator scholarship)) (is-eq tx-sender CONTRACT_OWNER)) ERR_UNAUTHORIZED)
+    (asserts! (get is-active scholarship) ERR_INVALID_STATUS)
+    (try! (stx-transfer? amount tx-sender (as-contract tx-sender)))
+    (map-set scholarships
+      { scholarship-id: scholarship-id }
+      (merge scholarship { total-amount: (+ (get total-amount scholarship) amount) })
+    )
+    (ok true)
+  )
+)
